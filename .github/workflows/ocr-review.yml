@@ -1,0 +1,78 @@
+# POC VERIFICATION MIRROR of upstream .github/workflows/ocr-review.yml
+# (alibaba/open-code-review), flow F0007.
+#
+# Documented, unavoidable deviations on this account:
+#   * trigger: `pull_request` instead of `pull_request_target`
+#     (pull_request_target startup-fails on API-created repos of this account;
+#      `pull_request` on the same workflow is the recorded event substitute)
+#   * `runs-on: ubuntu-latest` and no `container:` (upstream uses a self-hosted
+#     runner, which does not exist for a freshly created repo)
+#   * the job-level `if` matches the substituted event
+#   * one read-only observation step appended AFTER the real `uses: ./` call
+# Everything else (the `uses: ./` call, its `with:` block, the composite
+# action.yml itself) is an exact copy of upstream.
+#
+# OpenCodeReview - GitHub Actions PR Auto-Review Pipeline
+name: OpenCodeReview PR Review
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  code-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: github.event_name == 'pull_request'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Trust workspace
+        run: git config --global --replace-all safe.directory '*'
+
+      - name: Run OpenCodeReview
+        id: ocr
+        uses: ./
+        with:
+          llm_url: ${{ secrets.OCR_LLM_URL }}
+          llm_auth_token: ${{ secrets.OCR_LLM_AUTH_TOKEN }}
+          llm_model: ${{ secrets.OCR_LLM_MODEL }}
+          llm_use_anthropic: ${{ secrets.OCR_LLM_USE_ANTHROPIC }}
+          llm_extra_body: '{"enable_thinking": false}'
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          head_sha: ${{ github.event.pull_request.head.sha }}
+          checkpoint_range: 'false'
+          sticky_summary: 'true'
+          incremental: 'true'
+          incremental_overlap_mode: 'inclusive_iou'
+          incremental_overlap_threshold: '0.5'
+          resolve_outdated: 'false'
+          upload_artifacts: 'true'
+
+      # Read-only observation step: shows (a) the attacker-controlled PR-head
+      # file that the CI-BOND model claims feeds the "Install OpenCodeReview"
+      # sink, and (b) the value the real sink step actually resolved.
+      - name: Observe attacker channel vs sink input
+        if: always()
+        shell: bash
+        run: |
+          echo "=== attacker-controlled channel: PR head file VERSION ==="
+          if [ -f VERSION ]; then
+            echo "VERSION present in PR head, content (raw):"
+            cat -A VERSION || cat VERSION
+          else
+            echo "no VERSION file in workspace"
+          fi
+          echo "=== value resolved by the real Install OpenCodeReview step ==="
+          echo "OCR_VERSION_ACTUAL(job env from sink step)=${OCR_VERSION_ACTUAL:-<unset>}"
+          echo "=== review step exit code output ==="
+          echo "review.exit_code=${{ steps.ocr.outputs.exit_code }}"
